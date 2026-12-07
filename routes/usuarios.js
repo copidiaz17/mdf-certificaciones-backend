@@ -84,4 +84,42 @@ router.post(
   }
 );
 
+/**
+ * PUT /api/usuarios/mi-password  { actual, nueva }
+ *
+ * Cada uno cambia LA SUYA (pedido de José, 07/12/2026). Antes no había forma:
+ * la contraseña era la que se puso al crear el usuario, y para cambiarla había
+ * que tocar la base. Igual que en el sistema de costos, el administrador no
+ * puede ponerle una a otro desde acá: si la elige él, la conoce.
+ *
+ * Pide la actual aunque la sesión ya esté iniciada: si no, cualquiera que
+ * encuentre una sesión abierta se queda con la cuenta.
+ */
+router.put("/mi-password", authMiddleware, async (req, res) => {
+  try {
+    const { actual, nueva } = req.body || {};
+    if (!actual || !nueva) {
+      return res.status(400).json({ message: "Hacen falta la contraseña actual y la nueva." });
+    }
+    if (String(nueva).length < 8) {
+      return res.status(400).json({ message: "La contraseña nueva tiene que tener al menos 8 caracteres." });
+    }
+    if (String(nueva) === String(actual)) {
+      return res.status(400).json({ message: "La contraseña nueva es igual a la actual." });
+    }
+
+    const usuario = await Usuario.findByPk(req.user.id);
+    if (!usuario) return res.status(404).json({ message: "El usuario no existe." });
+
+    const coincide = await bcrypt.compare(String(actual), usuario.password);
+    if (!coincide) return res.status(400).json({ message: "La contraseña actual no es correcta." });
+
+    await usuario.update({ password: await bcrypt.hash(String(nueva), 10) });
+    return res.json({ ok: true, message: "Contraseña cambiada. La próxima vez entrá con la nueva." });
+  } catch (error) {
+    console.error("Error cambiando la contraseña:", error);
+    return res.status(500).json({ message: "Error al cambiar la contraseña." });
+  }
+});
+
 export default router;

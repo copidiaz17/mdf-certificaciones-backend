@@ -107,13 +107,14 @@ Detalles que hacen perder tiempo si no se saben:
 - Arrancar el servidor como tarea de fondo aparte; con `&` en la misma línea se colgó una vez.
 - **Nunca contra producción.**
 
-### Suites (`pruebas/`) — 431 casos, verdes en los dos backends
+### Suites (`pruebas/`) — 442 casos, verdes en los dos backends
 
 | Suite | Qué cubre |
 |---|---|
 | `subcontratos.mjs` (91) | Circuito del subcontratista: OC, certificados, adicionales, confirmación |
 | `subcontratos-actualizacion.mjs` (41) | Actualizaciones de precio del contrato del subcontratista |
 | `subcontratos-pagos.mjs` (39) | Pagos con su forma y sus datos, anticipos y su aviso, topes y candados |
+| `mi-password.mjs` (11) | Cambiar mi contraseña: pide la actual, mínimo 8, se guarda cifrada |
 | `replanteo.mjs` (64) | Plan por versiones: disponible, curva, edición, borrado, migración de replanteos viejos |
 | `informe-avance.mjs` (51) | Informe de avance y trabajos fuera del pliego |
 | `excedente-a-item.mjs` (43) | Convertir excedente en ítem sin precio + API entre sistemas |
@@ -288,7 +289,7 @@ Roles normalizados en `middlewares/authorization.js`: `admin`/`administrador`,
 | `subcontratos.js` | `/:obraId/subcontratos*`, `/subcontratos-pliego`, `/:subId/certificados/{nuevo,:certId}`, `POST|PUT|DELETE` certificados (`/anular` quedó y también elimina), `POST /:subId/actualizaciones`, `PUT|DELETE /:subId/actualizaciones/:actId` |
 | `informesAvance.js` | `/:obraId/informes-avance*` + fotos |
 | `publica.js` | `/publica/obras`, `/publica/obras/:id/avance`, `/publica/obras/:id/certificados` |
-| `catalogo.js`, `usuarios.js` | catálogo de ítems generales, alta de usuarios |
+| `catalogo.js`, `usuarios.js` | catálogo de ítems generales, alta de usuarios, `PUT /usuarios/mi-password` (cada uno cambia la suya poniendo la actual, mínimo 8 caracteres; el administrador no puede elegírsela a otro. Desde el 07/12/2026: antes no había forma y Pablo Bentancor se quedó afuera) |
 
 ---
 
@@ -308,6 +309,7 @@ Roles normalizados en `middlewares/authorization.js`: `admin`/`administrador`,
 | `SubcontratoFormView` / `SubcontratoDetalleView` / `SubcontratosObraView` | OC, estadísticas, lista |
 | `ExcedentesObraView` (279) | Excedentes y su conversión a ítem |
 | `PliegoCompletoView`, `CrearObraView`, `GestionarCatalogoView`, `CrearUsuarioView`, `DashboardView`, `LoginView` | Resto |
+| `CambiarPasswordView` | Cambiar mi contraseña (🔑 «Mi contraseña» en el encabezado, al lado de Salir) |
 
 Compartido de subcontratos: `src/utils/subcontratos.js` (formatos, `CLASES`, `desglosar` espejo del
 servidor) y `src/assets/css/subcontratos.css` (todo con prefijo `.sc-`).
