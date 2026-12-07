@@ -16,6 +16,9 @@
 //   POST   /obras/:obraId/subcontratos/:subId/actualizaciones          actualización de precios
 //   PUT    /obras/:obraId/subcontratos/:subId/actualizaciones/:actId   la corrige (si no se usó)
 //   DELETE /obras/:obraId/subcontratos/:subId/actualizaciones/:actId   la borra (si no se usó)
+//   POST   /obras/:obraId/subcontratos/:subId/pagos                    pago de un certificado, o anticipo
+//   PUT    /obras/:obraId/subcontratos/:subId/pagos/:pagoId            lo corrige
+//   DELETE /obras/:obraId/subcontratos/:subId/pagos/:pagoId            lo borra
 //
 // El subcontratista NO tiene plan de trabajo: el avance se registra
 // directamente contra la orden de compra, como en la planilla de Excel.
@@ -38,12 +41,13 @@ import {
 import {
   SubcontratoActualizacion, SubcontratoActualizacionItem,
 } from "../models/SubcontratoActualizacion.js";
+import SubcontratoPago from "../models/SubcontratoPago.js";
 
 import { authMiddleware } from "./auth.js";
 import { hasRole, ROLES } from "../middlewares/authorization.js";
 import {
   planillaDe, resumenSubcontrato, sugerirPeriodo, esFecha, norm, r2, r4, sumarDias,
-  armarActualizaciones, actualizacionEn, precioEn, historiaDePrecios, conPreciosA,
+  armarActualizaciones, actualizacionEn, precioEn, historiaDePrecios, conPreciosA, anticiposDe,
 } from "../utils/subcontratos.js";
 
 const router = express.Router();
@@ -55,6 +59,7 @@ const ESTADOS = ["vigente", "finalizado", "anulado"];
 const PERIODICIDADES = ["quincenal", "semanal"];
 const TIPOS_ADICIONAL = ["de_mas", "nuevo"];
 const TIPOS_DESCUENTO = ["adelanto", "herramientas", "otro"];
+const FORMAS_PAGO = ["transferencia", "cheque", "echeq", "efectivo", "otro"];
 const TOLERANCIA = 0.0001;
 
 // Las fechas de los mensajes las lee una persona, no un programador.
@@ -62,6 +67,8 @@ const fechaTexto = (f) => {
   const [a, m, d] = norm(f).split("-");
   return a && m && d ? `${d}/${m}/${a}` : norm(f);
 };
+
+const pesos = (n) => "$ " + Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const hoyISO = () => {
   const h = new Date();
@@ -102,6 +109,9 @@ async function cargar(obraId, subId, t) {
   const renglones = actualizaciones.length
     ? await SubcontratoActualizacionItem.findAll({ where: { actualizacion_id: actualizaciones.map((a) => a.id) }, raw: true, transaction: t })
     : [];
+  const pagos = await SubcontratoPago.findAll({
+    where: { subcontrato_id: sub.id }, order: [["fecha", "ASC"], ["id", "ASC"]], raw: true, transaction: t,
+  });
 
   const vigentes = todos.filter((c) => !c.anulado);
   return {
@@ -109,6 +119,8 @@ async function cargar(obraId, subId, t) {
     items,
     todos,
     vigentes,
+    pagos,
+    pagosPorCert: agrupar(pagos.filter((p) => p.certificado_id), "certificado_id"),
     certItemsPorCert: agrupar(certItems, "certificado_id"),
     descuentosPorCert: agrupar(descuentos, "certificado_id"),
     actualizaciones: armarActualizaciones(actualizaciones, renglones),
@@ -124,13 +136,42 @@ const itemsA = (d, fecha) => conPreciosA(d.items, fecha, d.actualizaciones);
 const certificadoQueUsa = (d, act) => d.vigentes.find((c) => norm(c.hasta) >= act.fecha_vigencia) || null;
 
 function resumenDe(d) {
-  return resumenSubcontrato({
+  const descuentos = d.vigentes.flatMap((c) => d.descuentosPorCert[c.id] || []);
+  const r = resumenSubcontrato({
     // Lo que falta se valoriza a los últimos precios acordados.
     items: itemsA(d, null),
     certificados: d.vigentes,
     certItemsPorCert: d.certItemsPorCert,
-    descuentos: d.vigentes.flatMap((c) => d.descuentosPorCert[c.id] || []),
+    descuentos,
   });
+  // Lo que se le pagó de verdad (no lo certificado menos descuentos) y los
+  // anticipos que todavía no se descontaron.
+  const anticipos = anticiposDe(d.pagos, descuentos);
+  const pagado = r2(d.vigentes.reduce((s, c) => s + pagadoDe(d, c), 0));
+  return {
+    ...r,
+    totales: {
+      ...r.totales,
+      pagado,
+      falta_pagar: r2(Math.max(0, r.totales.neto_pagado - pagado)),
+      anticipos: anticipos.total,
+      anticipos_sin_descontar: anticipos.sin_descontar,
+    },
+  };
+}
+
+/** Lo pagado de un certificado. */
+const pagadoDe = (d, cert) => r2((d.pagosPorCert[cert.id] || []).reduce((s, p) => s + Number(p.importe), 0));
+
+/** Un pago como lo muestran la pantalla y el PDF. */
+function pagoPlano(p, d) {
+  const cert = p.certificado_id ? d.todos.find((c) => c.id === p.certificado_id) : null;
+  return {
+    id: p.id, tipo: p.tipo, certificado_id: p.certificado_id || null, certificado_numero: cert ? cert.numero : null,
+    fecha: norm(p.fecha), importe: Number(p.importe), forma: p.forma, banco: p.banco || null, numero: p.numero || null,
+    vencimiento: p.vencimiento ? norm(p.vencimiento) : null, cuenta_destino: p.cuenta_destino || null,
+    recibio: p.recibio || null, observaciones: p.observaciones || null,
+  };
 }
 
 function datosCabecera(s) {
@@ -333,7 +374,7 @@ router.get("/:obraId/subcontratos/:subId", authMiddleware, LEER, async (req, res
     if (!d) return res.status(404).json({ message: "Subcontrato no encontrado" });
 
     const certificados = d.todos.map((c) => {
-      if (c.anulado) return { ...c, importe: null, descuentos: null, a_pagar: null, avance_acumulado: null };
+      if (c.anulado) return { ...c, importe: null, descuentos: null, a_pagar: null, pagado: null, avance_acumulado: null };
       const p = planillaDe({
         items: itemsA(d, c.hasta), certificados: d.vigentes, certItemsPorCert: d.certItemsPorCert,
         descuentos: d.descuentosPorCert[c.id] || [], certificado: c,
@@ -343,6 +384,7 @@ router.get("/:obraId/subcontratos/:subId", authMiddleware, LEER, async (req, res
         importe: p.totales.importe.actual,
         descuentos: p.totales.descuentos,
         a_pagar: p.totales.a_pagar,
+        pagado: pagadoDe(d, c),
         avance_acumulado: p.totales.avance.acumulado,
       };
     });
@@ -356,6 +398,8 @@ router.get("/:obraId/subcontratos/:subId", authMiddleware, LEER, async (req, res
       })),
       resumen: resumenDe(d),
       certificados,
+      // Todos los pagos y anticipos, del más nuevo al más viejo.
+      pagos: [...d.pagos].reverse().map((p) => pagoPlano(p, d)),
       actualizaciones: actualizacionesDe(d),
       // Desde cuándo puede regir una actualización nueva: después del último certificado.
       actualizacion_desde_minima: d.ultimoHasta ? sumarDias(d.ultimoHasta, 1) : null,
@@ -438,6 +482,10 @@ router.delete("/:obraId/subcontratos/:subId", authMiddleware, ESCRIBIR, async (r
       await t.rollback();
       return res.status(400).json({ message: "El subcontrato tiene certificados. Para cerrarlo, cambiale el estado a finalizado o anulado." });
     }
+    if (d.pagos.length) {
+      await t.rollback();
+      return res.status(400).json({ message: "El subcontrato tiene pagos o anticipos registrados. Para cerrarlo, cambiale el estado a finalizado o anulado." });
+    }
     const certIds = d.todos.map((c) => c.id);
     if (certIds.length) {
       await SubcontratoDescuento.destroy({ where: { certificado_id: certIds }, transaction: t });
@@ -473,6 +521,11 @@ function armarPlanilla(d, cert) {
   });
   const rige = actualizacionEn(d.actualizaciones, cert.hasta);
   const ultimo = d.vigentes[d.vigentes.length - 1];
+  // Los anticipos contra lo que descontaron LOS DEMÁS certificados: lo que
+  // descuenta este se está editando en pantalla, y ella hace la cuenta.
+  const anticipos = anticiposDe(
+    d.pagos, d.vigentes.filter((c) => c.id !== cert.id).flatMap((c) => d.descuentosPorCert[c.id] || [])
+  );
   return {
     subcontrato: datosCabecera(d.sub),
     certificado: {
@@ -485,6 +538,12 @@ function armarPlanilla(d, cert) {
     actualizacion: rige ? { numero: rige.numero, fecha_vigencia: rige.fecha_vigencia, motivo: rige.motivo } : null,
     actualizaciones: d.actualizaciones.map((a) => ({ numero: a.numero, fecha_vigencia: a.fecha_vigencia, motivo: a.motivo })),
     descuentos: (d.descuentosPorCert[cert.id] || []).map((x) => ({ tipo: x.tipo, concepto: x.concepto, importe: Number(x.importe) })),
+    pagos: (cert.id ? d.pagosPorCert[cert.id] || [] : []).map((p) => pagoPlano(p, d)),
+    anticipos: {
+      total: anticipos.total,
+      descontado_otros: anticipos.descontado,
+      lista: anticipos.lista.map((p) => pagoPlano(p, d)),
+    },
     // Se corrige cualquiera que no esté anulado: el "anterior" de los
     // siguientes se calcula, no se copia, así que se acomoda solo. Anular, en
     // cambio, solo el último.
@@ -820,6 +879,21 @@ router.put("/:obraId/subcontratos/:subId/certificados/:certId", authMiddleware, 
       ],
     });
 
+    // Lo ya pagado no puede quedar por encima de lo que el certificado manda
+    // pagar: el pago quedaría de más sin que nadie lo vea.
+    const pagado = pagadoDe(d, cert);
+    if (pagado > 0) {
+      const despues = await cargar(obraId, subId, t);
+      const aPagar = armarPlanilla(despues, despues.vigentes.find((c) => c.id === cert.id)).totales.a_pagar;
+      if (pagado > r2(aPagar) + 0.01) {
+        await t.rollback();
+        return res.status(400).json({
+          message: `Al certificado N° ${cert.numero} ya se le pagaron ${pesos(pagado)} y con esta corrección quedaría en ${pesos(aPagar)} a pagar. `
+            + "Corregí o borrá primero el pago (o pasá la diferencia a anticipo).",
+        });
+      }
+    }
+
     await t.commit();
     return res.json({ ok: true, adicionales_registrados: extras, message: `Certificado N° ${cert.numero} corregido` });
   } catch (error) {
@@ -850,6 +924,13 @@ async function eliminarUltimo(req, res) {
       await t.rollback();
       return res.status(400).json({
         message: "Solo se puede eliminar el último certificado: borrar uno del medio dejaría un hueco en la numeración. Si está mal, corregilo.",
+      });
+    }
+    if ((d.pagosPorCert[cert.id] || []).length) {
+      await t.rollback();
+      return res.status(400).json({
+        message: `El certificado N° ${cert.numero} tiene pagos registrados (${pesos(pagadoDe(d, cert))}). `
+          + "Borralos primero: si no, el pago quedaría suelto, sin certificado.",
       });
     }
 
@@ -1018,6 +1099,139 @@ router.delete("/:obraId/subcontratos/:subId/actualizaciones/:actId", authMiddlew
     await t.rollback();
     console.error("Error borrando actualización de precios:", error);
     return res.status(500).json({ message: "Error al borrar la actualización" });
+  }
+});
+
+/* ======================================================
+   PAGOS Y ANTICIPOS
+   · Con certificado, paga ese certificado: entre todos sus pagos no pueden
+     pasar su total a pagar. Lo que se le dé de más es un anticipo.
+   · Sin certificado, es un ANTICIPO: se descuenta después en un certificado
+     como "adelanto", y mientras no se descuente la planilla lo avisa.
+   · Cada pago lleva su forma y sus datos: un cheque o un echeq, número y
+     banco (y su vencimiento si es diferido); una transferencia, el número de
+     operación y la cuenta a la que se mandó; el efectivo, quién lo recibió.
+====================================================== */
+
+const NOMBRE_FORMA = { transferencia: "transferencia", cheque: "cheque", echeq: "echeq", efectivo: "efectivo", otro: "otra forma" };
+
+/** Valida un pago. `actual` es el que se corrige (null si es nuevo). */
+function validarPago({ body, d, actual = null }) {
+  const certId = body.certificado_id ? Number(body.certificado_id) : null;
+  const cert = certId ? d.vigentes.find((c) => c.id === certId) : null;
+  if (certId && !cert) return { error: "Ese certificado no es de este subcontratista." };
+
+  const fecha = norm(body.fecha);
+  if (!esFecha(fecha)) return { error: "Indicá la fecha del pago." };
+  if (fecha > hoyISO()) {
+    return {
+      error: "La fecha del pago no puede ser posterior a hoy: se carga cuando se pagó. "
+        + "Un cheque diferido va con la fecha en que se entregó, y su vencimiento aparte.",
+    };
+  }
+  const importe = Number(body.importe);
+  if (!Number.isFinite(importe) || importe <= 0) return { error: "El importe tiene que ser mayor a 0." };
+  const forma = body.forma;
+  if (!FORMAS_PAGO.includes(forma)) return { error: "Elegí la forma de pago: transferencia, cheque, echeq, efectivo u otra." };
+
+  const texto = (v, largo) => String(v ?? "").trim().slice(0, largo) || null;
+  const datos = {
+    banco: texto(body.banco, 120), numero: texto(body.numero, 80), cuenta_destino: texto(body.cuenta_destino, 120),
+    recibio: texto(body.recibio, 120), observaciones: texto(body.observaciones, 2000),
+  };
+  const esCheque = forma === "cheque" || forma === "echeq";
+  const vencimiento = esCheque && body.vencimiento ? norm(body.vencimiento) : null;
+  if (esCheque) {
+    if (!datos.numero) return { error: `Falta el número del ${NOMBRE_FORMA[forma]}.` };
+    if (!datos.banco) return { error: `Falta el banco del ${NOMBRE_FORMA[forma]}.` };
+    if (vencimiento && !esFecha(vencimiento)) return { error: "La fecha de vencimiento no es válida." };
+    if (vencimiento && vencimiento < fecha) return { error: "El cheque no puede vencer antes del día en que se entregó." };
+  }
+  if (forma === "otro" && !datos.observaciones) return { error: "Si se pagó de otra forma, contá cuál en las observaciones." };
+
+  if (cert) {
+    const aPagar = armarPlanilla(d, cert).totales.a_pagar;
+    const otros = r2((d.pagosPorCert[cert.id] || [])
+      .filter((p) => !actual || p.id !== actual.id)
+      .reduce((s, p) => s + Number(p.importe), 0));
+    if (r2(otros + importe) > r2(aPagar) + 0.01) {
+      const falta = r2(Math.max(0, aPagar - otros));
+      return {
+        error: (falta > 0
+          ? `El certificado N° ${cert.numero} tiene ${pesos(aPagar)} a pagar${otros ? ` y ya se pagaron ${pesos(otros)}` : ""}: falta ${pesos(falta)}. `
+          : `El certificado N° ${cert.numero} ya está pagado (${pesos(aPagar)}). `)
+          + "Si se le dio de más, cargá la diferencia como anticipo.",
+      };
+    }
+  }
+
+  return {
+    certificado_id: cert ? cert.id : null, tipo: cert ? "pago" : "anticipo",
+    fecha, importe: r2(importe), forma, vencimiento, ...datos,
+  };
+}
+
+const dichoDelPago = (datos, cert) => (datos.tipo === "anticipo"
+  ? `Anticipo de ${pesos(datos.importe)} registrado. Se descuenta en un certificado, como adelanto.`
+  : `Pago de ${pesos(datos.importe)} registrado en el certificado N° ${cert.numero}.`);
+
+router.post("/:obraId/subcontratos/:subId/pagos", authMiddleware, ESCRIBIR, async (req, res) => {
+  const t = await sequelize.transaction();
+  try {
+    const { obraId, subId } = req.params;
+    const d = await cargar(obraId, subId, t);
+    if (!d) { await t.rollback(); return res.status(404).json({ message: "Subcontrato no encontrado" }); }
+    if (d.sub.estado === "anulado") { await t.rollback(); return res.status(400).json({ message: "El subcontrato está anulado." }); }
+    const datos = validarPago({ body: req.body, d });
+    if (datos.error) { await t.rollback(); return res.status(400).json({ message: datos.error }); }
+    const pago = await SubcontratoPago.create(
+      { ...datos, subcontrato_id: d.sub.id, creado_por_id: req.user?.id || null }, { transaction: t }
+    );
+    await t.commit();
+    const cert = d.vigentes.find((c) => c.id === datos.certificado_id);
+    return res.status(201).json({ ok: true, id: pago.id, message: dichoDelPago(datos, cert) });
+  } catch (error) {
+    await t.rollback();
+    console.error("Error registrando pago de subcontrato:", error);
+    return res.status(500).json({ message: "Error al registrar el pago" });
+  }
+});
+
+router.put("/:obraId/subcontratos/:subId/pagos/:pagoId", authMiddleware, ESCRIBIR, async (req, res) => {
+  const t = await sequelize.transaction();
+  try {
+    const { obraId, subId, pagoId } = req.params;
+    const d = await cargar(obraId, subId, t);
+    if (!d) { await t.rollback(); return res.status(404).json({ message: "Subcontrato no encontrado" }); }
+    const actual = d.pagos.find((p) => p.id === Number(pagoId));
+    if (!actual) { await t.rollback(); return res.status(404).json({ message: "Pago no encontrado" }); }
+    const datos = validarPago({ body: req.body, d, actual });
+    if (datos.error) { await t.rollback(); return res.status(400).json({ message: datos.error }); }
+    await SubcontratoPago.update({ ...datos, editado_por_id: req.user?.id || null }, { where: { id: actual.id }, transaction: t });
+    await t.commit();
+    return res.json({ ok: true, message: datos.tipo === "anticipo" ? "Anticipo corregido" : "Pago corregido" });
+  } catch (error) {
+    await t.rollback();
+    console.error("Error corrigiendo pago de subcontrato:", error);
+    return res.status(500).json({ message: "Error al corregir el pago" });
+  }
+});
+
+router.delete("/:obraId/subcontratos/:subId/pagos/:pagoId", authMiddleware, ESCRIBIR, async (req, res) => {
+  const t = await sequelize.transaction();
+  try {
+    const { obraId, subId, pagoId } = req.params;
+    const d = await cargar(obraId, subId, t);
+    if (!d) { await t.rollback(); return res.status(404).json({ message: "Subcontrato no encontrado" }); }
+    const actual = d.pagos.find((p) => p.id === Number(pagoId));
+    if (!actual) { await t.rollback(); return res.status(404).json({ message: "Pago no encontrado" }); }
+    await SubcontratoPago.destroy({ where: { id: actual.id }, transaction: t });
+    await t.commit();
+    return res.json({ ok: true, message: actual.tipo === "anticipo" ? "Anticipo borrado" : "Pago borrado" });
+  } catch (error) {
+    await t.rollback();
+    console.error("Error borrando pago de subcontrato:", error);
+    return res.status(500).json({ message: "Error al borrar el pago" });
   }
 });
 

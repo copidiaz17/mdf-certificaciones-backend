@@ -15,6 +15,7 @@ import Subcontrato from "./Subcontrato.js";
 import SubcontratoItem from "./SubcontratoItem.js";
 import { SubcontratoCertificado, SubcontratoCertificadoItem, SubcontratoDescuento } from "./SubcontratoCertificado.js";
 import { SubcontratoActualizacion, SubcontratoActualizacionItem } from "./SubcontratoActualizacion.js";
+import SubcontratoPago from "./SubcontratoPago.js";
 import InformeAvance from "./InformeAvance.js";
 import FotoInforme from "./FotoInforme.js";
 
@@ -193,6 +194,15 @@ SubcontratoActualizacion.belongsTo(Subcontrato, { foreignKey: "subcontrato_id", 
 SubcontratoActualizacion.hasMany(SubcontratoActualizacionItem, { foreignKey: "actualizacion_id", as: "items" });
 SubcontratoActualizacionItem.belongsTo(SubcontratoActualizacion, { foreignKey: "actualizacion_id", as: "actualizacion" });
 SubcontratoActualizacionItem.belongsTo(SubcontratoItem, { foreignKey: "subcontrato_item_id", as: "item", constraints: false });
+
+// Pagos y anticipos. Sin restricción en la base: un certificado con pagos no
+// se elimina y un subcontrato con pagos no se borra (routes/subcontratos.js).
+// Con la restricción de siempre, borrar el certificado dejaba el pago suelto,
+// como si fuera un anticipo.
+Subcontrato.hasMany(SubcontratoPago, { foreignKey: "subcontrato_id", as: "pagos", constraints: false });
+SubcontratoPago.belongsTo(Subcontrato, { foreignKey: "subcontrato_id", as: "subcontrato", constraints: false });
+SubcontratoCertificado.hasMany(SubcontratoPago, { foreignKey: "certificado_id", as: "pagos", constraints: false });
+SubcontratoPago.belongsTo(SubcontratoCertificado, { foreignKey: "certificado_id", as: "certificado", constraints: false });
 
 /* ======================================================
    🔹 INFORMES DE AVANCE

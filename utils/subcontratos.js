@@ -398,3 +398,19 @@ export function resumenSubcontrato({ items, certificados, certItemsPorCert, desc
     curva,
   };
 }
+
+/**
+ * Los anticipos del subcontratista y cuánto queda por descontar.
+ *
+ * Un anticipo es plata que se le dio antes de certificar (un pago sin
+ * certificado). Se descuenta después con un descuento de tipo "adelanto". Lo
+ * que todavía no se descontó se avisa al certificar: si no, se le paga dos
+ * veces. `descuentos` son los de los certificados que cuentan; al corregir uno,
+ * sin los de ese, que son los que se están editando en pantalla.
+ */
+export function anticiposDe(pagos, descuentos) {
+  const lista = pagos.filter((p) => p.tipo === "anticipo");
+  const total = r2(lista.reduce((s, p) => s + num(p.importe), 0));
+  const descontado = r2(descuentos.filter((d) => d.tipo === "adelanto").reduce((s, d) => s + num(d.importe), 0));
+  return { total, descontado, sin_descontar: r2(Math.max(0, total - descontado)), lista };
+}

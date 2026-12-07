@@ -107,16 +107,17 @@ Detalles que hacen perder tiempo si no se saben:
 - Arrancar el servidor como tarea de fondo aparte; con `&` en la misma línea se colgó una vez.
 - **Nunca contra producción.**
 
-### Suites (`pruebas/`) — 386 casos, verdes en los dos backends
+### Suites (`pruebas/`) — 431 casos, verdes en los dos backends
 
 | Suite | Qué cubre |
 |---|---|
 | `subcontratos.mjs` (91) | Circuito del subcontratista: OC, certificados, adicionales, confirmación |
 | `subcontratos-actualizacion.mjs` (41) | Actualizaciones de precio del contrato del subcontratista |
+| `subcontratos-pagos.mjs` (39) | Pagos con su forma y sus datos, anticipos y su aviso, topes y candados |
 | `replanteo.mjs` (64) | Plan por versiones: disponible, curva, edición, borrado, migración de replanteos viejos |
 | `informe-avance.mjs` (51) | Informe de avance y trabajos fuera del pliego |
 | `excedente-a-item.mjs` (43) | Convertir excedente en ítem sin precio + API entre sistemas |
-| `anular-certificacion.mjs` (27) | Anular y que deje de contar |
+| `anular-certificacion.mjs` (33) | Anular y que deje de contar; Arquitectura con los impuestos sumando |
 | `curva-mensual.mjs` (13) | La curva sigue mensual después del plan; la certificación anulada no suma |
 | `excedentes.mjs` (26) | El avance puede superar el pliego, avisa, queda en cantidad |
 | `avance-ruta-real.mjs` (21) | `POST /obras/:id/avances`, la que usa la app (distinta de `/avanceObra`) |
@@ -241,6 +242,21 @@ calcados de la planilla de Excel de Carlos Loza.
   numeración quedaba con un hueco, como el N° 14 de Loza). Al corregir/eliminar, los ítems nuevos que ese certificado creó lo acompañan (uno que
   otro certificado posterior también certifica no se puede llevar a cero).
 - **Descuentos**: líneas libres (adelanto de dinero, herramientas, otro) con el importe convenido.
+- **Pagos y anticipos** (`subcontrato_pagos`, `models/SubcontratoPago.js`; pedido de José, 07/12/2026).
+  Antes el certificado terminaba en "Total a pagar" y del pago no quedaba nada. Cada pago lleva su
+  **forma** (transferencia, cheque, echeq, efectivo u otra) y sus **datos**: número (de cheque, de
+  operación o de recibo), banco, vencimiento del cheque, cuenta del subcontratista y quién lo recibió.
+  - Con `certificado_id` paga ese certificado: entre todos sus pagos **no pasan su total a pagar**
+    (lo de más se carga como anticipo). Un certificado con pagos no se elimina, ni se corrige para
+    que valga menos de lo pagado; un subcontrato con pagos o anticipos no se borra.
+  - Sin certificado es un **anticipo** (`tipo: anticipo`): se descuenta después con un descuento de
+    tipo `adelanto`. Lo que falta descontar (anticipos − adelantos de los certificados vigentes,
+    `anticiposDe`) se **avisa**: en el subcontrato, en la lista de la obra, en la planilla del
+    certificado (con un botón que lo agrega como descuento, sin pasar lo que ese certificado
+    todavía no pagó) y en el PDF.
+  - El tile "Neto pagado" (certificado − descuentos) pasó a llamarse **Neto a pagar**: lo
+    **pagado** sale de los pagos registrados. El PDF del certificado trae la sección **Pago**.
+  - No cruza a Costos: allá los pagos siguen siendo los gastos de subcontratista.
 - Estadísticas: `original` / `de_mas` / `nuevo` / `contrato` (acordado a la fecha) / `pendiente` /
   `avance` / `certificado` / `descuentos` / `neto_pagado`.
 - Los tres errores de la planilla de Excel que el sistema evita: el % que ponderaba un **rango fijo
